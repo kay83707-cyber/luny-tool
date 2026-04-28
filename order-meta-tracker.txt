@@ -1,0 +1,368 @@
+(() => {
+  const GAS_URL = "https://script.google.com/macros/s/AKfycbzspWqpmcIH6LtyjT1CMU4qGlNJXBFeugzZUqke5K-s5bso82DXiRlbPFUmLv4Vz10hzw/exec";
+  const DEBUG = true;
+
+  const KEY_CART_KEY = "LUNY_CART_KEY";
+  const KEY_ORDER_SESSION = "LUNY_ORDER_SESSION_ID";
+  const KEY_PENDING_DESIGNS = "LUNY_PENDING_DESIGNS_V1";
+  const KEY_SENT_META_PREFIX = "LUNY_SENT_META__";
+
+  const KEY_CHECKOUT_PAYLOAD = "LUNY_CHECKOUT_PAYLOAD_V2";
+  const KEY_CHECKOUT_TOTAL = "LUNY_CHECKOUT_TOTAL_AMOUNT";
+  const KEY_CHECKOUT_TOKEN = "LUNY_CHECKOUT_TOKEN";
+
+  const log = (...a) => DEBUG && console.log("[LUNY orderMeta]", ...a);
+  const warn = (...a) => console.warn("[LUNY orderMeta]", ...a);
+
+  const nowISO = () => new Date().toISOString();
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  function safeParseArray(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function loadPendingDesigns() {
+    return safeParseArray(KEY_PENDING_DESIGNS);
+  }
+
+  function loadPendingDesignIds() {
+    const ids = [];
+
+    loadPendingDesigns().forEach(x => {
+      if (x && x.designId) ids.push(String(x.designId).trim());
+    });
+
+    [
+      "luny_order_draft_ids",
+      "pendingDesignIds",
+      "lunyDesignIds"
+    ].forEach(key => {
+      safeParseArray(key).forEach(id => {
+        if (id) ids.push(String(id).trim());
+      });
+    });
+
+    try {
+      const latest = localStorage.getItem("latestDesignId");
+      if (latest) ids.push(String(latest).trim());
+    } catch (e) {}
+
+    return [...new Set(ids.filter(Boolean))];
+  }
+
+  function clearPendingDesigns() {
+    [
+      KEY_PENDING_DESIGNS,
+      "luny_order_draft_ids",
+      "pendingDesignIds",
+      "pendingDesignDrafts",
+      "lunyDesignIds",
+      "latestDesignId"
+    ].forEach(k => {
+      try { localStorage.removeItem(k); } catch (e) {}
+    });
+  }
+
+  function getAllParams() {
+    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || "";
+
+    if (hash.length > 1) {
+      try {
+        const hp = new URLSearchParams(hash.slice(1));
+        for (const [k, v] of hp.entries()) {
+          if (!params.has(k)) params.set(k, v);
+        }
+      } catch (e) {
+        warn("parse hash params failed", e);
+      }
+    }
+
+    return params;
+  }
+
+  function getKey(name) {
+    const p = getAllParams();
+
+    if (name === KEY_CART_KEY) {
+      const v = p.get("ck") || p.get("cartKey");
+      if (v) return String(v).trim();
+    }
+
+    if (name === KEY_ORDER_SESSION) {
+      const v = p.get("os") || p.get("orderSessionId");
+      if (v) return String(v).trim();
+    }
+
+    try {
+      const v = sessionStorage.getItem(name);
+      if (v) return v;
+    } catch (e) {}
+
+    try {
+      const v = localStorage.getItem(name);
+      if (v) return v;
+    } catch (e) {}
+
+    return null;
+  }
+
+  function clearKeys() {
+    [KEY_CART_KEY, KEY_ORDER_SESSION].forEach(k => {
+      try { sessionStorage.removeItem(k); } catch (e) {}
+      try { localStorage.removeItem(k); } catch (e) {}
+    });
+  }
+
+  function alreadySent(orderNo) {
+    try {
+      return localStorage.getItem(KEY_SENT_META_PREFIX + orderNo) === "1";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markSent(orderNo) {
+    try {
+      localStorage.setItem(KEY_SENT_META_PREFIX + orderNo, "1");
+    } catch (e) {}
+  }
+
+  function loadCheckoutPayload() {
+    try {
+      const raw = localStorage.getItem(KEY_CHECKOUT_PAYLOAD);
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && Array.isArray(obj.items) ? obj : null;
+    } catch (e) {
+      warn("load checkout payload failed", e);
+      return null;
+    }
+  }
+
+  function getOrderNo() {
+    const url = new URL(location.href);
+
+    const qs = ["order", "orderNo", "order_id", "id"]
+      .map(k => url.searchParams.get(k))
+      .filter(Boolean);
+
+    if (qs[0]) return String(qs[0]).trim();
+
+    const txt = document.body?.innerText || "";
+
+    const m =
+      txt.match(/訂單(?:編號|號碼)\s*[:：]?\s*([A-Za-z0-9\-_]+)/) ||
+      txt.match(/Order\s*(?:No\.?|Number|#)\s*[:：]?\s*([A-Za-z0-9\-_]+)/i);
+
+    if (m && m[1]) return String(m[1]).trim();
+
+    if (window.dataLayer && Array.isArray(window.dataLayer)) {
+      for (let i = window.dataLayer.length - 1; i >= 0; i--) {
+        const e = window.dataLayer[i];
+        if (!e) continue;
+
+        const v =
+          e.orderId ||
+          e.order_id ||
+          e.transaction_id ||
+          e.transactionId ||
+          e.orderNo;
+
+        if (v) return String(v).trim();
+      }
+    }
+
+    return null;
+  }
+
+  function getReceiverName() {
+    const txt = document.body?.innerText || "";
+
+    let m = txt.match(/收件人(?:姓名)?\s*[:：]?\s*([^\n\r]{2,40})/);
+    if (m && m[1]) return m[1].trim();
+
+    m = txt.match(/訂購人(?:姓名)?\s*[:：]?\s*([^\n\r]{2,40})/);
+    if (m && m[1]) return m[1].trim();
+
+    m = txt.match(/姓名\s*[:：]?\s*([^\n\r]{2,40})/);
+    if (m && m[1]) return m[1].trim();
+
+    m = txt.match(/Recipient\s*(?:Name)?\s*[:：]?\s*([^\n\r]{2,40})/i);
+    if (m && m[1]) return m[1].trim();
+
+    return "";
+  }
+
+  function postViaForm(payload) {
+    return new Promise((resolve) => {
+      try {
+        const ifr = document.createElement("iframe");
+        ifr.name = "LUNY_GAS_IFR_META_" + Date.now();
+        ifr.style.display = "none";
+        document.body.appendChild(ifr);
+
+        const f = document.createElement("form");
+        f.method = "POST";
+        f.action = GAS_URL;
+        f.target = ifr.name;
+
+        const typeInput = document.createElement("input");
+        typeInput.type = "hidden";
+        typeInput.name = "type";
+        typeInput.value = "saveOrder";
+        f.appendChild(typeInput);
+
+        const payloadInput = document.createElement("input");
+        payloadInput.type = "hidden";
+        payloadInput.name = "payload";
+        payloadInput.value = JSON.stringify(payload);
+        f.appendChild(payloadInput);
+
+        document.body.appendChild(f);
+        f.submit();
+
+        setTimeout(() => {
+          try { f.remove(); } catch (e) {}
+          try { ifr.remove(); } catch (e) {}
+          resolve(true);
+        }, 1000);
+      } catch (e) {
+        warn("postViaForm failed", e);
+        resolve(false);
+      }
+    });
+  }
+
+  async function run() {
+    if (!/\/order\b/i.test(location.pathname)) return;
+
+    log("order script start", {
+      href: location.href,
+      hash: location.hash
+    });
+
+    await sleep(900);
+
+    let orderNo = null;
+
+    for (let t = 0; t < 60; t++) {
+      orderNo = getOrderNo();
+      if (orderNo) break;
+      await sleep(250);
+    }
+
+    if (!orderNo) {
+      warn("orderNo not found", { href: location.href });
+      return;
+    }
+
+    if (alreadySent(orderNo)) {
+      log("already sent meta, skip", orderNo);
+      return;
+    }
+
+    const cartKey = getKey(KEY_CART_KEY) || "";
+    const orderSessionId = getKey(KEY_ORDER_SESSION) || "";
+
+    const checkoutPayload = loadCheckoutPayload();
+    const checkoutItems = checkoutPayload && Array.isArray(checkoutPayload.items)
+      ? checkoutPayload.items
+      : [];
+
+    let designIds = checkoutItems
+      .map(item => item && item.designId)
+      .filter(Boolean)
+      .map(String)
+      .map(s => s.trim());
+
+    if (!designIds.length) {
+      designIds = loadPendingDesignIds();
+    }
+
+    designIds = [...new Set(designIds.filter(Boolean))];
+
+    if (!designIds.length) {
+      warn("designIds missing", { href: location.href });
+      return;
+    }
+
+    const receiverName =
+      (checkoutPayload && checkoutPayload.receiverName) ||
+      getReceiverName() ||
+      "";
+
+    const payload = {
+      action: "saveOrder",
+      type: "orderMeta",
+      v: 8,
+      sentAt: nowISO(),
+
+      cartKey,
+      orderSessionId,
+      orderNo,
+      receiverName,
+
+      confirmed: true,
+      orderStatus: "completed",
+
+      designIds,
+
+      items: checkoutItems,
+      checkoutTotal: checkoutPayload
+        ? checkoutPayload.total
+        : localStorage.getItem(KEY_CHECKOUT_TOTAL),
+
+      checkoutToken: checkoutPayload
+        ? checkoutPayload.checkoutToken
+        : localStorage.getItem(KEY_CHECKOUT_TOKEN),
+
+      debugFrom: "order_complete_page",
+
+      page: {
+        href: location.href,
+        path: location.pathname,
+        title: document.title
+      }
+    };
+
+    log("sending orderMeta...", payload);
+
+    let ok = await postViaForm(payload);
+
+    if (!ok) {
+      await sleep(600);
+      ok = await postViaForm(payload);
+    }
+
+    if (ok) {
+      markSent(orderNo);
+      clearKeys();
+      clearPendingDesigns();
+
+      log("✅ orderMeta sent + cleared keys", {
+        orderNo,
+        receiverName,
+        cartKey,
+        orderSessionId,
+        designIds,
+        itemsCount: checkoutItems.length
+      });
+    } else {
+      warn("❌ orderMeta send failed", {
+        orderNo,
+        designIds
+      });
+    }
+  }
+
+  document.readyState === "loading"
+    ? document.addEventListener("DOMContentLoaded", run)
+    : run();
+})();

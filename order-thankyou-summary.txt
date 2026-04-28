@@ -1,0 +1,293 @@
+<script>
+(function () {
+  const CHECKOUT_PAYLOAD_KEY = "LUNY_CHECKOUT_PAYLOAD_V2";
+  const CHECKOUT_TOTAL_KEY = "LUNY_CHECKOUT_TOTAL_AMOUNT";
+  const CHECKOUT_TOKEN_KEY = "LUNY_CHECKOUT_TOKEN";
+
+  function isThankYouPage() {
+    if (!document.body) return false;
+
+    const text = document.body.innerText || "";
+    const url = location.href;
+
+    return (
+      url.includes("Order") ||
+      url.includes("order") ||
+      url.includes("Finish") ||
+      url.includes("finish") ||
+      url.includes("Success") ||
+      url.includes("success") ||
+      text.includes("訂單完成") ||
+      text.includes("訂購完成") ||
+      text.includes("感謝") ||
+      text.includes("訂單號碼") ||
+      text.includes("已收到您的訂單") ||
+      text.includes("已經收到您的訂單")
+    );
+  }
+
+  function getCheckoutPayload() {
+    try {
+      const raw = localStorage.getItem(CHECKOUT_PAYLOAD_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      console.warn("LUNY：讀取訂單明細失敗", e);
+      return null;
+    }
+  }
+
+  function formatMoney(n) {
+    return String(Number(n || 0).toLocaleString("zh-TW"));
+  }
+
+  function safeText(value, fallback) {
+    return value || fallback || "";
+  }
+
+  function escapeHtml(value) {
+    return String(value || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function getPreviewSrc(item, q) {
+    return (
+      item.previewUrl ||
+      item.previewDataUrl ||
+      item.preview ||
+      item.thumbnail ||
+      item.thumbUrl ||
+      q.previewUrl ||
+      q.previewDataUrl ||
+      q.preview ||
+      ""
+    );
+  }
+
+  function insertSummaryBoxWhenReady(box) {
+    if (window.__LUNY_ORDER_INSERT_STARTED__) return;
+    window.__LUNY_ORDER_INSERT_STARTED__ = true;
+
+    let tries = 0;
+    const maxTries = 40;
+
+    const timer = setInterval(function () {
+      tries++;
+
+      if (!document.body) return;
+
+      if (document.getElementById("lunyOrderDoneSummary")) {
+        clearInterval(timer);
+        return;
+      }
+
+      const all = Array.from(document.querySelectorAll("body *"));
+
+      const targetEl = all.find(function (el) {
+        const text = (el.textContent || "").trim();
+
+        if (!text) return false;
+        if (text.length > 160) return false;
+
+        return (
+          text.includes("請拍照") ||
+          text.includes("儲存網址")
+        );
+      });
+
+      if (targetEl && targetEl.parentNode) {
+        targetEl.parentNode.insertBefore(box, targetEl.nextSibling);
+        clearInterval(timer);
+
+        console.log("LUNY：訂單明細已插入訂單號碼說明下方");
+        return;
+      }
+
+      if (tries >= maxTries) {
+        document.body.insertBefore(box, document.body.firstChild);
+        clearInterval(timer);
+
+        console.log("LUNY：找不到訂單號碼說明，已改放 body 最上方");
+      }
+    }, 500);
+  }
+
+  function renderOrderSummaryOnThankYouPage() {
+    if (!document.body) return false;
+    if (!isThankYouPage()) return false;
+
+    if (window.__LUNY_ORDER_RENDERED__) return true;
+    if (document.getElementById("lunyOrderDoneSummary")) {
+      window.__LUNY_ORDER_RENDERED__ = true;
+      return true;
+    }
+
+    const payload = getCheckoutPayload();
+
+    if (!payload || !Array.isArray(payload.items) || !payload.items.length) {
+      console.log("LUNY：訂單完成頁沒有找到對帳資料");
+      return false;
+    }
+
+    window.__LUNY_ORDER_RENDERED__ = true;
+
+    const token =
+      payload.checkoutToken ||
+      localStorage.getItem(CHECKOUT_TOKEN_KEY) ||
+      "";
+
+    const total =
+      payload.total ||
+      localStorage.getItem(CHECKOUT_TOTAL_KEY) ||
+      0;
+
+    const box = document.createElement("div");
+    box.id = "lunyOrderDoneSummary";
+
+    box.style.cssText = [
+      "width:calc(100% - 32px)",
+      "max-width:820px",
+      "margin:24px auto",
+      "padding:20px",
+      "border:1px solid #e5e7eb",
+      "border-radius:18px",
+      "background:#fff",
+      "box-shadow:0 8px 24px rgba(0,0,0,.08)",
+      "font-family:'Noto Sans TC','Arial',sans-serif",
+      "color:#111827",
+      "box-sizing:border-box",
+      "position:relative",
+      "z-index:9999"
+    ].join(";");
+
+    const itemsHtml = payload.items.map(function (item, index) {
+      const q = item.quote || {};
+      const price = q.price || item.price || 0;
+      const imgSrc = getPreviewSrc(item, q);
+
+      const imgHtml = imgSrc
+        ? `
+          <div style="width:86px;flex:0 0 86px;">
+            <img src="${escapeHtml(imgSrc)}" alt="第 ${index + 1} 款預覽圖" style="
+              width:86px;
+              height:86px;
+              object-fit:contain;
+              border:1px solid #e5e7eb;
+              border-radius:12px;
+              background:#fff;
+              display:block;
+            ">
+          </div>
+        `
+        : `
+          <div style="
+            width:86px;
+            height:86px;
+            flex:0 0 86px;
+            border:1px dashed #d1d5db;
+            border-radius:12px;
+            background:#f9fafb;
+            color:#9ca3af;
+            font-size:12px;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            text-align:center;
+            line-height:1.4;
+          ">
+            無預覽圖
+          </div>
+        `;
+
+      return `
+        <div style="
+          display:flex;
+          gap:14px;
+          align-items:flex-start;
+          padding:14px 0;
+          border-top:1px solid #e5e7eb;
+        ">
+          ${imgHtml}
+
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:900;font-size:16px;margin-bottom:6px;">
+              第 ${index + 1} 款｜小計 NT$ ${formatMoney(price)}
+            </div>
+
+            <div style="font-size:14px;line-height:1.8;color:#374151;">
+              尺寸：${escapeHtml(safeText(q.widthCm))} × ${escapeHtml(safeText(q.heightCm))} cm<br>
+              形狀：${escapeHtml(safeText(q.shapeText, q.shape))}<br>
+              材質：${escapeHtml(safeText(q.materialText, q.material))}<br>
+              上膜：${escapeHtml(safeText(q.laminateText, q.laminate))}<br>
+              數量：${escapeHtml(safeText(q.quantity))} 張<br>
+              急件：${escapeHtml(safeText(q.urgentText, q.urgent))}<br>
+              白邊：${escapeHtml(safeText(q.edgeText, q.edgeOption))}<br>
+              設計編號：${escapeHtml(safeText(item.designId))}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    box.innerHTML = `
+      <div style="font-size:20px;font-weight:900;text-align:center;margin-bottom:12px;">
+        本次訂購規格確認
+      </div>
+
+      <div style="font-size:13px;line-height:1.7;color:#6b7280;text-align:center;margin-bottom:12px;">
+        以下為您本次結帳前確認的貼紙規格，客服會依此對帳製作。
+      </div>
+
+      ${itemsHtml}
+
+      <div style="
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        border-top:2px solid #e5e7eb;
+        padding-top:14px;
+        margin-top:8px;
+        font-weight:900;
+        font-size:18px;
+      ">
+        <div>總金額</div>
+        <div>NT$ ${formatMoney(total)}</div>
+      </div>
+
+      <div style="font-size:13px;color:#6b7280;margin-top:8px;line-height:1.6;">
+        本次對帳編號：${escapeHtml(token)}
+      </div>
+    `;
+
+    insertSummaryBoxWhenReady(box);
+
+    console.log("LUNY：已建立訂單明細，等待插入正確位置");
+    return true;
+  }
+
+  function startOrderSummary() {
+    if (window.__LUNY_ORDER_SUMMARY_STARTED__) return;
+    window.__LUNY_ORDER_SUMMARY_STARTED__ = true;
+
+    let tries = 0;
+
+    const timer = setInterval(function () {
+      tries++;
+
+      const done = renderOrderSummaryOnThankYouPage();
+
+      if (done || tries >= 80) {
+        clearInterval(timer);
+      }
+    }, 500);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startOrderSummary);
+  } else {
+    startOrderSummary();
+  }
+})();
+</script>

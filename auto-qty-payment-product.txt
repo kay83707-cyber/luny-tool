@@ -1,0 +1,291 @@
+(function () {
+  const CHECKOUT_TOTAL_KEY = "LUNY_CHECKOUT_TOTAL_AMOUNT";
+
+  // 只允許在這個付款商品頁自動填數量
+  const TARGET_PRODUCT_NAME = "客製化貼紙專用付款商品";
+
+  const AUTO_QTY_MAX_TIME = 30000;
+  const AUTO_QTY_INTERVAL = 300;
+
+  function getParamFromSearchOrHash(name) {
+    const search = window.location.search || "";
+    const searchParams = new URLSearchParams(search);
+    if (searchParams.get(name)) return searchParams.get(name);
+
+    const hash = window.location.hash || "";
+    const cleanHash = hash.replace(/^#/, "");
+
+    const hashParams = new URLSearchParams(cleanHash);
+    if (hashParams.get(name)) return hashParams.get(name);
+
+    if (cleanHash.includes("?")) {
+      const hashQuery = cleanHash.split("?")[1] || "";
+      const hashQueryParams = new URLSearchParams(hashQuery);
+      if (hashQueryParams.get(name)) return hashQueryParams.get(name);
+    }
+
+    return null;
+  }
+
+  function getCheckoutTotal() {
+    return (
+      getParamFromSearchOrHash("checkoutTotal") ||
+      getParamFromSearchOrHash("luny_qty") ||
+      localStorage.getItem(CHECKOUT_TOTAL_KEY) ||
+      localStorage.getItem("luny_checkout_total")
+    );
+  }
+
+  function normalizeAmount(value) {
+    const n = parseInt(String(value || "").replace(/[^\d]/g, ""), 10);
+    return n && n > 0 ? n : 0;
+  }
+
+  function isTargetPaymentProductPage() {
+    const text = document.body ? document.body.innerText || "" : "";
+    const title = document.title || "";
+
+    return (
+      text.includes(TARGET_PRODUCT_NAME) ||
+      title.includes(TARGET_PRODUCT_NAME)
+    );
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+
+    const style = window.getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+
+    return (
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      style.opacity !== "0" &&
+      rect.width > 0 &&
+      rect.height > 0
+    );
+  }
+
+  function isInsideCartArea(el) {
+    const badKeywords = [
+      "cart",
+      "Cart",
+      "checkout",
+      "Checkout",
+      "basket",
+      "Basket",
+      "mini-cart",
+      "MiniCart",
+      "shopping",
+      "Shopping",
+      "order",
+      "Order",
+      "drawer",
+      "Drawer",
+      "sidebar",
+      "Sidebar"
+    ];
+
+    let node = el;
+
+    while (node && node !== document.body) {
+      const text = [
+        node.id || "",
+        node.className || "",
+        node.getAttribute && node.getAttribute("aria-label") || "",
+        node.getAttribute && node.getAttribute("role") || ""
+      ].join(" ");
+
+      if (badKeywords.some(function (key) {
+        return text.includes(key);
+      })) {
+        return true;
+      }
+
+      node = node.parentElement;
+    }
+
+    return false;
+  }
+
+  function findTargetProductContainer() {
+    const candidates = Array.from(document.querySelectorAll(
+      "main, article, section, form, .product, .product-detail, .product-info, .container, body"
+    ));
+
+    for (const el of candidates) {
+      const text = el.innerText || "";
+      if (text.includes(TARGET_PRODUCT_NAME)) {
+        return el;
+      }
+    }
+
+    return null;
+  }
+
+  function setInputValue(input, value) {
+    if (!input) return false;
+
+    try {
+      input.removeAttribute("readonly");
+      input.removeAttribute("disabled");
+      input.readOnly = false;
+      input.disabled = false;
+    } catch (e) {}
+
+    try {
+      const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value"
+      ).set;
+
+      nativeInputValueSetter.call(input, value);
+    } catch (e) {
+      input.value = value;
+    }
+
+    input.setAttribute("value", value);
+
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true }));
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
+
+    return true;
+  }
+
+  function getQtyCandidates(root) {
+    const selectors = [
+      'input[name="Quantity"]',
+      'input[name="quantity"]',
+      "input.qty",
+      ".qty"
+    ];
+
+    const scope = root || document;
+
+    return Array.from(scope.querySelectorAll(selectors.join(",")))
+      .filter(function (el) {
+        return el && el.tagName === "INPUT";
+      })
+      .filter(function (el, index, arr) {
+        return arr.indexOf(el) === index;
+      });
+  }
+
+  function getBestQtyInput() {
+    if (!isTargetPaymentProductPage()) {
+      console.log("LUNY：不是客製化貼紙專用付款商品頁，不自動填數量");
+      return null;
+    }
+
+    const productContainer = findTargetProductContainer();
+
+    let candidates = [];
+
+    if (productContainer) {
+      candidates = getQtyCandidates(productContainer);
+    }
+
+    if (!candidates.length) {
+      candidates = getQtyCandidates(document);
+    }
+
+    const visibleCandidates = candidates.filter(isVisible);
+
+    const productPageInputs = visibleCandidates.filter(function (input) {
+      return !isInsideCartArea(input);
+    });
+
+    if (productPageInputs.length) {
+      const exactName = productPageInputs.find(function (input) {
+        return input.getAttribute("name") === "Quantity";
+      });
+
+      return exactName || productPageInputs[0];
+    }
+
+    return null;
+  }
+
+  function setQtyOnce() {
+    const total = normalizeAmount(getCheckoutTotal());
+
+    if (!total) {
+      console.log("LUNY：沒有抓到要帶入的數量");
+      return false;
+    }
+
+    const qtyInput = getBestQtyInput();
+
+    if (!qtyInput) {
+      console.log("LUNY：尚未找到目標付款商品的 Quantity 欄位，稍後重試");
+      return false;
+    }
+
+    if (String(qtyInput.value) !== String(total)) {
+      setInputValue(qtyInput, String(total));
+      console.log("LUNY：已自動帶入客製化貼紙專用付款商品數量", total, qtyInput);
+    }
+
+    return true;
+  }
+
+  function startAutoQty() {
+    if (window.__LUNY_AUTO_QTY_STARTED__) return;
+    window.__LUNY_AUTO_QTY_STARTED__ = true;
+
+    const startedAt = Date.now();
+
+    const timer = setInterval(function () {
+      setQtyOnce();
+
+      if (Date.now() - startedAt > AUTO_QTY_MAX_TIME) {
+        clearInterval(timer);
+      }
+    }, AUTO_QTY_INTERVAL);
+
+    const observer = new MutationObserver(function () {
+      setQtyOnce();
+    });
+
+    function observeBody() {
+      if (!document.body) {
+        setTimeout(observeBody, 100);
+        return;
+      }
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["value", "class", "style", "disabled", "readonly"]
+      });
+
+      setTimeout(function () {
+        observer.disconnect();
+      }, AUTO_QTY_MAX_TIME);
+    }
+
+    observeBody();
+  }
+
+  function init() {
+    startAutoQty();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+
+  window.addEventListener("load", function () {
+    setQtyOnce();
+  });
+
+  window.addEventListener("pageshow", function () {
+    setQtyOnce();
+  });
+})();

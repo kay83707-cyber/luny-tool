@@ -1,0 +1,26 @@
+# LUNY Sticker Tool Guidelines
+
+## 專案背景
+這是 LUNY 客製化貼紙的線上預覽、報價、儲存設計、下單追蹤工具。
+
+## 修改原則
+- 不要大改架構。
+- 不要改變現有畫面與使用者流程。
+- 不要任意修改既有 DOM id、class、localStorage key。
+- 優先使用最小改動修 bug。
+- 每次修改前請先說明風險。
+- 不要把 GAS_URL、API key、私密 token 寫死在公開檔案中。
+- 修改後請列出測試方式。
+
+## 重要流程
+1. 主工具頁：index.html
+2. 訂單完成頁摘要：order-thankyou-summary.js
+3. 付款商品頁自動帶數量：auto-qty-payment-product.js
+4. 訂單資料寫入：order-meta-tracker.js
+
+## 測試重點
+- 儲存設計不可重複新增。
+- 同尺寸同形狀的第二款不可覆蓋第一款。
+- 結帳完成頁要能顯示本次訂購規格。
+- ORDER 與 designer_report 要能對到正確 designId。
+- 完成訂單後重新回到工具頁，不可帶出上一筆舊設計。
